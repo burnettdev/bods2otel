@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/burnettdev/bods2otel/pkg/bods"
@@ -54,7 +56,7 @@ func (p *XMLParser) ParseBusData(ctx context.Context, busData *bods.BusData) (*t
 
 	return &types.ParsedBusData{
 		LineRef:     busData.LineRef,
-		Timestamp:   busData.Timestamp.Format("2006-01-02T15:04:05.000Z"),
+		Timestamp:   busData.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"),
 		VehicleData: vehicles,
 		RawData:     xmlMap,
 	}, nil
@@ -180,12 +182,12 @@ func (p *XMLParser) parseVehicleActivity(activity map[string]interface{}) *types
 	if location, ok := mvj["VehicleLocation"].(map[string]interface{}); ok {
 		if lng, ok := location["Longitude"].(string); ok {
 			if f, err := parseFloat(lng); err == nil {
-				vehicle.Longitude = f
+				vehicle.Longitude = &f
 			}
 		}
 		if lat, ok := location["Latitude"].(string); ok {
 			if f, err := parseFloat(lat); err == nil {
-				vehicle.Latitude = f
+				vehicle.Latitude = &f
 			}
 		}
 	}
@@ -194,10 +196,15 @@ func (p *XMLParser) parseVehicleActivity(activity map[string]interface{}) *types
 }
 
 func parseFloat(s string) (float64, error) {
-	s = strings.TrimSpace(s)
-	var f float64
-	_, err := fmt.Sscanf(s, "%f", &f)
-	return f, err
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		return 0, err
+	}
+	// JSON cannot represent these, so one would lose the whole record.
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("not a finite number: %q", s)
+	}
+	return f, nil
 }
 
 // formatStopName cleans up stop names from BODS format

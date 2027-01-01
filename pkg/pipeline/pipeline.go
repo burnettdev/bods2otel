@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/burnettdev/bods2otel/pkg/bods"
@@ -27,8 +29,8 @@ type Pipeline struct {
 }
 
 type Config struct {
-	DryRun   bool
-	APIKey   string
+	DryRun    bool
+	APIKey    string
 	DatasetID string
 	LineRefs  []string
 	Interval  time.Duration
@@ -41,6 +43,10 @@ func New(config Config) (*Pipeline, error) {
 
 	if len(config.LineRefs) == 0 {
 		return nil, fmt.Errorf("at least one line reference is required")
+	}
+
+	if config.Interval <= 0 {
+		return nil, fmt.Errorf("interval must be greater than zero, got %s", config.Interval)
 	}
 
 	pipeline := &Pipeline{
@@ -198,8 +204,12 @@ func (p *Pipeline) handleDryRun(ctx context.Context, data *types.ParsedBusData) 
 			if vehicle.OriginName != "" && vehicle.DestinationName != "" {
 				route = fmt.Sprintf(" (%s → %s)", vehicle.OriginName, vehicle.DestinationName)
 			}
-			fmt.Printf("  %d. Vehicle: %s, Direction: %s, Location: (%.6f, %.6f)%s\n",
-				i+1, vehicle.VehicleRef, vehicle.DirectionRef, vehicle.Latitude, vehicle.Longitude, route)
+			location := "unknown"
+			if vehicle.Latitude != nil && vehicle.Longitude != nil {
+				location = fmt.Sprintf("(%.6f, %.6f)", *vehicle.Latitude, *vehicle.Longitude)
+			}
+			fmt.Printf("  %d. Vehicle: %s, Direction: %s, Location: %s%s\n",
+				i+1, vehicle.VehicleRef, vehicle.DirectionRef, location, route)
 		}
 	}
 
@@ -208,27 +218,8 @@ func (p *Pipeline) handleDryRun(ctx context.Context, data *types.ParsedBusData) 
 
 	// Show individual log lines as they would be sent to OTel
 	for i, vehicle := range data.VehicleData {
-		// Create individual vehicle log entry
-		vehicleLog := map[string]interface{}{
-			"timestamp":                      data.Timestamp,
-			"line_ref":                       data.LineRef,
-			"vehicle_ref":                    vehicle.VehicleRef,
-			"direction_ref":                  vehicle.DirectionRef,
-			"operator_ref":                   vehicle.OperatorRef,
-			"origin_ref":                     vehicle.OriginRef,
-			"origin_name":                    vehicle.OriginName,
-			"destination_ref":                vehicle.DestinationRef,
-			"destination_name":               vehicle.DestinationName,
-			"origin_aimed_departure_time":    vehicle.OriginAimedDepartureTime,
-			"destination_aimed_arrival_time": vehicle.DestinationAimedArrivalTime,
-			"longitude":                      vehicle.Longitude,
-			"latitude":                       vehicle.Latitude,
-			"recorded_at_time":               vehicle.RecordedAtTime,
-			"valid_until_time":               vehicle.ValidUntilTime,
-		}
-
-		// Convert vehicle to JSON
-		vehicleJSON, err := json.Marshal(vehicleLog)
+		// Same body as sendToOTel
+		vehicleJSON, err := json.Marshal(vehicle)
 		if err != nil {
 			span.RecordError(err)
 			return fmt.Errorf("failed to marshal vehicle JSON for dry run: %w", err)
@@ -237,7 +228,7 @@ func (p *Pipeline) handleDryRun(ctx context.Context, data *types.ParsedBusData) 
 		fmt.Printf("Log Line %d: %s\n", i+1, string(vehicleJSON))
 	}
 
-	fmt.Println("=== END DRY RUN ===\n")
+	fmt.Print("=== END DRY RUN ===\n\n")
 
 	span.SetAttributes(
 		attribute.Int("vehicles_printed", len(data.VehicleData)),
@@ -275,51 +266,52 @@ func (p *Pipeline) sendToOTel(ctx context.Context, data *types.ParsedBusData) er
 		}
 
 		// Build attributes for the log record
-		attrs := []otellog.KeyValue{
-			otellog.String("service", "bus-tracking"),
-			otellog.String("line_ref", data.LineRef),
-			otellog.String("vehicle_ref", vehicle.VehicleRef),
-			otellog.String("direction_ref", vehicle.DirectionRef),
-			otellog.String("operator_ref", vehicle.OperatorRef),
+		attrs := []attribute.KeyValue{
+			attribute.String("service", "bus-tracking"),
+			attribute.String("line_ref", data.LineRef),
+			attribute.String("vehicle_ref", vehicle.VehicleRef),
+			attribute.String("direction_ref", vehicle.DirectionRef),
+			attribute.String("operator_ref", vehicle.OperatorRef),
 		}
 
 		// Add optional fields as attributes
 		if vehicle.OriginRef != "" {
-			attrs = append(attrs, otellog.String("origin_ref", vehicle.OriginRef))
+			attrs = append(attrs, attribute.String("origin_ref", vehicle.OriginRef))
 		}
 		if vehicle.OriginName != "" {
-			attrs = append(attrs, otellog.String("origin_name", vehicle.OriginName))
+			attrs = append(attrs, attribute.String("origin_name", vehicle.OriginName))
 		}
 		if vehicle.DestinationRef != "" {
-			attrs = append(attrs, otellog.String("destination_ref", vehicle.DestinationRef))
+			attrs = append(attrs, attribute.String("destination_ref", vehicle.DestinationRef))
 		}
 		if vehicle.DestinationName != "" {
-			attrs = append(attrs, otellog.String("destination_name", vehicle.DestinationName))
+			attrs = append(attrs, attribute.String("destination_name", vehicle.DestinationName))
 		}
-		if vehicle.Latitude != 0 {
-			attrs = append(attrs, otellog.Float64("latitude", vehicle.Latitude))
+		if vehicle.Latitude != nil {
+			attrs = append(attrs, attribute.Float64("latitude", *vehicle.Latitude))
 		}
-		if vehicle.Longitude != 0 {
-			attrs = append(attrs, otellog.Float64("longitude", vehicle.Longitude))
+		if vehicle.Longitude != nil {
+			attrs = append(attrs, attribute.Float64("longitude", *vehicle.Longitude))
 		}
 		if vehicle.OriginAimedDepartureTime != "" {
-			attrs = append(attrs, otellog.String("origin_aimed_departure_time", vehicle.OriginAimedDepartureTime))
+			attrs = append(attrs, attribute.String("origin_aimed_departure_time", vehicle.OriginAimedDepartureTime))
 		}
 		if vehicle.DestinationAimedArrivalTime != "" {
-			attrs = append(attrs, otellog.String("destination_aimed_arrival_time", vehicle.DestinationAimedArrivalTime))
+			attrs = append(attrs, attribute.String("destination_aimed_arrival_time", vehicle.DestinationAimedArrivalTime))
 		}
 		if vehicle.RecordedAtTime != "" {
-			attrs = append(attrs, otellog.String("recorded_at_time", vehicle.RecordedAtTime))
+			attrs = append(attrs, attribute.String("recorded_at_time", vehicle.RecordedAtTime))
 		}
 		if vehicle.ValidUntilTime != "" {
-			attrs = append(attrs, otellog.String("valid_until_time", vehicle.ValidUntilTime))
+			attrs = append(attrs, attribute.String("valid_until_time", vehicle.ValidUntilTime))
 		}
 
 		// Create log record with trace context
 		record := otellog.Record{}
 		record.SetTimestamp(timestamp)
+		record.SetObservedTimestamp(time.Now())
 		record.SetSeverity(otellog.SeverityInfo)
-		record.SetBody(otellog.StringValue(string(vehicleJSON)))
+		record.SetBody(attribute.StringValue(string(vehicleJSON)))
 
 		// Add attributes to the record
 		record.AddAttributes(attrs...)
@@ -341,4 +333,17 @@ func (p *Pipeline) sendToOTel(ctx context.Context, data *types.ParsedBusData) er
 	)
 
 	return nil
+}
+
+// ParseLineRefs splits a comma-separated list of line references, ignoring
+// blanks and duplicates. A blank reference must not reach the API, where it
+// would match every line in the dataset.
+func ParseLineRefs(s string) []string {
+	var refs []string
+	for _, ref := range strings.Split(s, ",") {
+		if ref = strings.TrimSpace(ref); ref != "" && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
