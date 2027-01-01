@@ -1,11 +1,12 @@
 services:
   bods2otel:
     container_name: bods2otel
-    image: ghcr.io/burnettdev/bods2otel:main
+    image: ghcr.io/burnettdev/bods2otel:latest
     restart: unless-stopped
     environment:
       # BODS API Configuration
       - BODS_API_KEY=${BODS_API_KEY}
+      - BODS_DATASET_ID=${BODS_DATASET_ID:-699}
       - BODS_LINE_REFS=${BODS_LINE_REFS:-49x}
       - BODS_INTERVAL=${BODS_INTERVAL:-30s}
       
