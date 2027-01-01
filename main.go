@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,19 +17,26 @@ import (
 	"github.com/burnettdev/bods2otel/pkg/pipeline"
 	"github.com/burnettdev/bods2otel/pkg/profiling"
 	"github.com/burnettdev/bods2otel/pkg/tracing"
+	"github.com/joho/godotenv"
 )
 
 func main() {
-	// Initialize logger first so LOG_LEVEL is available
+	// Load .env before initializing the logger so LOG_LEVEL is available
+	envErr := godotenv.Load()
+
 	logging.Init()
 	logger := logging.Get()
+
+	if envErr != nil && !errors.Is(envErr, fs.ErrNotExist) {
+		logger.Warn("Could not load .env file", "error", envErr)
+	}
 
 	logger.DebugCall("main")
 
 	// Command line flags
 	var (
 		dryRun    = flag.Bool("dry-run", false, "Print data to stdout instead of sending to OTel")
-		apiKey    = flag.String("api-key", getEnv("BODS_API_KEY", ""), "BODS API key (required)")
+		apiKey    = flag.String("api-key", "", "BODS API key (required)")
 		datasetID = flag.String("dataset-id", getEnv("BODS_DATASET_ID", "699"), "BODS dataset ID")
 		lineRefs  = flag.String("line-refs", getEnv("BODS_LINE_REFS", "49x"), "Bus line references, comma-separated")
 		interval  = flag.String("interval", getEnv("BODS_INTERVAL", "30s"), "Polling interval")
@@ -50,7 +59,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  OTEL_LOGS_ENABLED              - Enable OTel logging (default: true)\n")
 		fmt.Fprintf(os.Stderr, "  OTEL_EXPORTER_OTLP_ENDPOINT    - OTLP endpoint (default: localhost:4318)\n")
 		fmt.Fprintf(os.Stderr, "  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT - OTLP logs endpoint (overrides shared)\n")
-		fmt.Fprintf(os.Stderr, "  OTEL_EXPORTER_OTLP_INSECURE    - Use insecure connection (default: true)\n")
+		fmt.Fprintf(os.Stderr, "  OTEL_EXPORTER_OTLP_INSECURE    - Plaintext for endpoints without http:// or https:// (default: true)\n")
 		fmt.Fprintf(os.Stderr, "  OTEL_EXPORTER_OTLP_PROTOCOL    - Protocol: http or grpc (default: http)\n")
 		fmt.Fprintf(os.Stderr, "\nExamples:\n")
 		fmt.Fprintf(os.Stderr, "  # Dry run mode (safe for testing)\n")
@@ -60,6 +69,12 @@ func main() {
 	}
 
 	flag.Parse()
+
+	// Not the flag's default value, which -help would print
+	if *apiKey == "" {
+		*apiKey = os.Getenv("BODS_API_KEY")
+	}
+	*apiKey = strings.TrimSpace(*apiKey)
 
 	// Validate required parameters
 	if *apiKey == "" {
@@ -76,10 +91,7 @@ func main() {
 	}
 
 	// Parse line references
-	lineRefsList := strings.Split(*lineRefs, ",")
-	for i, ref := range lineRefsList {
-		lineRefsList[i] = strings.TrimSpace(ref)
-	}
+	lineRefsList := pipeline.ParseLineRefs(*lineRefs)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

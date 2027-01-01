@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/grafana/pyroscope-go"
+
+	"github.com/burnettdev/bods2otel/pkg/otel/otlpconfig"
 )
 
 func InitProfiling() (func(), error) {
@@ -32,7 +34,7 @@ func InitProfiling() (func(), error) {
 		Logger:          pyroscope.StandardLogger,
 		Tags: map[string]string{
 			"service": "bods2otel",
-			"version": "1.0.0",
+			"version": otlpconfig.ServiceVersion,
 		},
 	}
 
